@@ -1,0 +1,996 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Space Shooter</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: none;
+    }
+
+    body {
+      background-color: #0a0a1a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      min-height: 100vh;
+      overflow: hidden;
+      font-family: Arial, sans-serif;
+    }
+
+    h1 {
+      color: #ffffff;
+      font-size: clamp(1.2rem, 4vw, 2.5rem);
+      letter-spacing: 4px;
+      text-transform: uppercase;
+      margin: 8px 0;
+      text-shadow: 0 0 10px #4af, 0 0 20px #4af;
+    }
+
+    canvas {
+      display: block;
+      /* Scale canvas to fit screen width on mobile */
+      max-width: 100vw;
+      max-height: calc(100vh - 100px);
+      width: auto;
+      height: auto;
+    }
+
+    /* ── Mobile touch controls ── */
+    #controls {
+      display: none; /* shown only on touch devices via JS */
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      height: 120px;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    .ctrl-btn {
+      position: absolute;
+      pointer-events: all;
+      background: rgba(255,255,255,0.12);
+      border: 2px solid rgba(255,255,255,0.3);
+      border-radius: 50%;
+      color: #fff;
+      font-size: 1.8rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: pointer;
+      transition: background 0.1s;
+    }
+
+    .ctrl-btn:active,
+    .ctrl-btn.pressed {
+      background: rgba(255,255,255,0.35);
+    }
+
+    #btn-left  { width: 80px; height: 80px; left: 20px;  bottom: 20px; }
+    #btn-right { width: 80px; height: 80px; left: 120px; bottom: 20px; }
+    #btn-fire  {
+      width: 90px; height: 90px;
+      right: 20px; bottom: 15px;
+      background: rgba(255,50,50,0.2);
+      border-color: rgba(255,100,100,0.5);
+      font-size: 2rem;
+    }
+    #btn-fire:active, #btn-fire.pressed {
+      background: rgba(255,50,50,0.5);
+    }
+  </style>
+</head>
+<body>
+  <h1>Space Shooter</h1>
+
+  <!-- Background music: "Run Amok" Kevin MacLeod (CC BY 3.0) incompetech.com — high-energy space shooter track -->
+  <audio id="bgMusic" loop preload="auto" style="display:none">
+    <!-- Run Amok: fast, aggressive, perfect for arcade space shooters -->
+    <source src="https://incompetech.com/music/royalty-free/mp3-royaltyfree/Run%20Amok.mp3" type="audio/mpeg">
+    <!-- District Four: driving, intense electronic action -->
+    <source src="https://incompetech.com/music/royalty-free/mp3-royaltyfree/District%20Four.mp3" type="audio/mpeg">
+    <!-- Volatile Reaction: fast-paced intense action -->
+    <source src="https://incompetech.com/music/royalty-free/mp3-royaltyfree/Volatile%20Reaction.mp3" type="audio/mpeg">
+    <!-- Hitman: tense, aggressive fallback -->
+    <source src="https://incompetech.com/music/royalty-free/mp3-royaltyfree/Hitman.mp3" type="audio/mpeg">
+  </audio>
+
+  <canvas id="gameCanvas" width="1100" height="700"></canvas>
+
+  <!-- Mobile touch controls -->
+  <div id="controls">
+    <div class="ctrl-btn" id="btn-left">◀</div>
+    <div class="ctrl-btn" id="btn-right">▶</div>
+    <div class="ctrl-btn" id="btn-fire">🔥</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // --- Mobile touch controls ---
+    const isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+    if (isTouchDevice) {
+      document.getElementById('controls').style.display = 'block';
+    }
+
+    function bindBtn(id, key) {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.addEventListener('touchstart', e => { e.preventDefault(); keys[key] = true;  btn.classList.add('pressed'); }, { passive: false });
+      btn.addEventListener('touchend',   e => { e.preventDefault(); keys[key] = false; btn.classList.remove('pressed'); }, { passive: false });
+      btn.addEventListener('mousedown',  e => { keys[key] = true;  btn.classList.add('pressed'); });
+      btn.addEventListener('mouseup',    e => { keys[key] = false; btn.classList.remove('pressed'); });
+    }
+
+    // Touch: start music on first touch too
+    document.getElementById('controls').addEventListener('touchstart', () => {
+      if (audioCtx.state === 'suspended') audioCtx.resume().then(startBackgroundMusic);
+      else startBackgroundMusic();
+    }, { once: true, passive: true });
+
+    // --- Screen Shake ---
+    let shakeFrames = 0;
+    let shakeMag    = 0;
+
+    function triggerShake(magnitude = 10, frames = 12) {
+      shakeMag    = magnitude;
+      shakeFrames = frames;
+    }
+
+    function applyShake() {
+      if (shakeFrames <= 0) return;
+      const dx = (Math.random() - 0.5) * 2 * shakeMag;
+      const dy = (Math.random() - 0.5) * 2 * shakeMag;
+      ctx.translate(dx, dy);
+      shakeMag    *= 0.85; // decay
+      shakeFrames--;
+    }
+
+    // --- Audio Engine ---
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    const masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.7;
+    masterGain.connect(audioCtx.destination);
+
+    // Pre-built noise buffer (generated once, reused for every explosion)
+    const NOISE_DUR = 0.15;
+    const noiseBuffer = (() => {
+      const buf  = audioCtx.createBuffer(1, Math.ceil(audioCtx.sampleRate * NOISE_DUR), audioCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      return buf;
+    })();
+
+    // Shoot — very short (70ms), one instance at a time via gain ramp
+    function playShootSound() {
+      const t   = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const g   = audioCtx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(520, t);
+      osc.frequency.exponentialRampToValueAtTime(160, t + 0.07);
+      g.gain.setValueAtTime(0.15, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+      osc.connect(g);
+      g.connect(masterGain);
+      osc.start(t);
+      osc.stop(t + 0.07);
+    }
+
+    // Explosion — noise burst, 150ms, reuses buffer so no allocation spike
+    function playExplosionSound() {
+      const t   = audioCtx.currentTime;
+      const src = audioCtx.createBufferSource();
+      src.buffer = noiseBuffer;
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0.35, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + NOISE_DUR);
+      src.connect(g);
+      g.connect(masterGain);
+      src.start(t);
+      src.stop(t + NOISE_DUR);
+    }
+
+    // Background music — plays the <audio> element (real battle music)
+    const bgMusic  = document.getElementById('bgMusic');
+    bgMusic.volume = 0.7;
+    let bgStarted  = false;
+
+    function startBackgroundMusic() {
+      if (bgStarted) return;
+      bgStarted = true;
+      bgMusic.play().catch(() => {
+        // Autoplay blocked — retry on next interaction (already handled by the keydown listener)
+        bgStarted = false;
+      });
+    }
+
+    // Unlock AudioContext on first keypress (browser autoplay policy)
+    document.addEventListener('keydown', () => {
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().then(startBackgroundMusic);
+      } else {
+        startBackgroundMusic();
+      }
+    }, { once: true });
+
+    // --- Background image ---
+    const bgImg = new Image();
+    bgImg.crossOrigin = 'anonymous';
+    bgImg.src = 'https://images.unsplash.com/photo-1419242902214-272b3f66ee7a?w=1200&q=80';
+    // Fallback: classic starfield nebula
+    bgImg.onerror = () => {
+      bgImg.onerror = null;
+      bgImg.src = 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/5e/Hubble_Sees_a_Stellar_Lullaby_in_the_Crab_Nebula.jpg/1280px-Hubble_Sees_a_Stellar_Lullaby_in_the_Crab_Nebula.jpg';
+    };
+
+    // --- Background scroll ---
+    let bgScrollY = 0;
+    const stars = [];
+    for (let i = 0; i < 120; i++) {
+      stars.push({
+        x: Math.random() * canvas.width,
+        y: Math.random() * canvas.height,
+        r: Math.random() * 1.5 + 0.3
+      });
+    }
+
+    // --- Player ---
+    const ship = {
+      x: canvas.width / 2,
+      y: canvas.height - 60,
+      width: 60,
+      height: 60,
+      speed: 10
+    };
+
+    // --- Spaceship image ---
+    const shipImg = new Image();
+    shipImg.src = 'spaceship.webp';
+
+    // --- Input ---
+    const keys = {};
+    document.addEventListener('keydown', e => keys[e.key] = true);
+    document.addEventListener('keyup',   e => keys[e.key] = false);
+
+    // Bind touch buttons (after keys is declared)
+    bindBtn('btn-left',  'ArrowLeft');
+    bindBtn('btn-right', 'ArrowRight');
+    bindBtn('btn-fire',  ' ');
+
+    // --- Bullets ---
+    const bullets = [];
+    const BULLET_SPEED   = 10;
+    const BASE_COOLDOWN  = 250; // ms — normal fire rate
+    const RAPID_COOLDOWN = 125; // ms — rapid fire rate
+    let lastShotTime = 0;
+
+    function shoot() {
+      const now     = Date.now();
+      const cooldown = rapidFireActive ? RAPID_COOLDOWN : BASE_COOLDOWN;
+      if (now - lastShotTime < cooldown) return;
+      lastShotTime = now;
+
+      bullets.push({
+        x: ship.x,
+        y: ship.y - ship.height / 2, // tip of the ship
+        width: 4,
+        height: 12
+      });
+      playShootSound();
+    }
+
+    function updateBullets() {
+      for (const b of bullets) b.y -= BULLET_SPEED;
+      // Remove bullets that have left the top of the canvas
+      bullets.splice(0, bullets.length,
+        ...bullets.filter(b => b.y + b.height > 0)
+      );
+    }
+
+    function drawBullets() {
+      for (const b of bullets) {
+        // Core bullet
+        ctx.fillStyle = '#ff2222';
+        ctx.fillRect(b.x - b.width / 2, b.y - b.height, b.width, b.height);
+
+        // Glow effect
+        ctx.save();
+        ctx.shadowColor = '#ff4444';
+        ctx.shadowBlur = 8;
+        ctx.fillStyle = '#ff6666';
+        ctx.fillRect(b.x - b.width / 2, b.y - b.height, b.width, b.height);
+        ctx.restore();
+      }
+    }
+
+    // --- Score ---
+    let score     = 0;
+    let lastScore = 0;
+    let lastScoreBonusGiven = false; // ensure +10 lives triggers only once per run
+    let showBonusLives  = false;
+    let bonusLivesTimer = 0;
+
+    // Track last score milestone that gave rapid fire (every 50 pts)
+    let lastRapidFireMilestone = 0;
+
+    // Rapid fire state (declared here so updateScoreRewards can access it)
+    let rapidFireActive = false;
+    let rapidFireEnd    = 0;
+
+    // --- Twin Ships ---
+    let twinShipsActive  = false;
+    let twinShipsEnd     = 0;
+    let lastTwinMilestone = 0;
+
+    // --- Level ---
+    let level          = 1;
+    let nextLevelScore = 100; // points needed to reach next level
+    let showLevelUp    = false;
+    let levelUpTimer   = 0;
+
+    function updateLevel() {
+      if (score >= nextLevelScore) {
+        level++;
+        nextLevelScore += 100 * level;
+        showLevelUp  = true;
+        levelUpTimer = Date.now() + 2000;
+      }
+    }
+
+    function updateScoreRewards() {
+      const now = Date.now();
+
+      // ── Beat last score → restore 10 lives (once per run) ──
+      if (!lastScoreBonusGiven && lastScore > 0 && score > lastScore) {
+        lastScoreBonusGiven = true;
+        lives = Math.min(lives + 10, 999);
+        showBonusLives      = true;
+        bonusLivesTimer     = now + 2500;
+      }
+
+      // ── Rapid fire every 50 points ──
+      const rfMilestone = Math.floor(score / 50) * 50;
+      if (rfMilestone > 0 && rfMilestone > lastRapidFireMilestone) {
+        lastRapidFireMilestone = rfMilestone;
+        rapidFireActive = true;
+        rapidFireEnd    = now + RAPID_DURATION;
+      }
+
+      // ── Twin ships for 2s after every 100 points ──
+      const twinMilestone = Math.floor(score / 100) * 100;
+      if (twinMilestone > 0 && twinMilestone > lastTwinMilestone) {
+        lastTwinMilestone = twinMilestone;
+        twinShipsActive   = true;
+        twinShipsEnd      = now + 2000;
+      }
+      if (twinShipsActive && now >= twinShipsEnd) {
+        twinShipsActive = false;
+      }
+    }
+
+    function drawLevel() {
+      // Persistent level badge (top center, below rapid fire slot)
+      ctx.save();
+      ctx.font      = 'bold 18px Arial';
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.fillText('LEVEL ' + level, canvas.width / 2, 60);
+      ctx.restore();
+
+      // Level-up banner
+      if (showLevelUp) {
+        if (Date.now() > levelUpTimer) {
+          showLevelUp = false;
+        } else {
+          const elapsed  = levelUpTimer - Date.now();
+          const duration = 2000;
+          // Fade in for first 300ms, hold, fade out for last 500ms
+          let alpha = 1;
+          if (elapsed > duration - 300) alpha = (duration - elapsed) / 300;
+          else if (elapsed < 500)       alpha = elapsed / 500;
+          alpha = Math.max(0, Math.min(1, alpha));
+
+          const cy = canvas.height / 2;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.textAlign   = 'center';
+
+          // Dark semi-transparent backdrop
+          ctx.fillStyle = 'rgba(0,0,0,0.45)';
+          ctx.fillRect(canvas.width / 2 - 260, cy - 110, 520, 180);
+
+          // "LEVEL COMPLETE!" line
+          ctx.font        = 'bold 52px Arial';
+          ctx.fillStyle   = '#ffffff';
+          ctx.shadowColor = '#ffffff';
+          ctx.shadowBlur  = 18;
+          ctx.fillText('LEVEL ' + (level - 1) + ' COMPLETE!', canvas.width / 2, cy - 30);
+
+          // "AMAZING!" line
+          ctx.font        = 'bold 38px Arial';
+          ctx.fillStyle   = '#ffffff';
+          ctx.shadowColor = '#aaffff';
+          ctx.shadowBlur  = 24;
+          ctx.fillText('✨ AMAZING! ✨', canvas.width / 2, cy + 30);
+
+          // Sub-line: next level
+          ctx.font        = '22px Arial';
+          ctx.fillStyle   = '#cccccc';
+          ctx.shadowBlur  = 6;
+          ctx.fillText('Get ready for Level ' + level + '!', canvas.width / 2, cy + 72);
+
+          ctx.restore();
+        }
+      }
+    }
+
+    // --- Power-ups ---
+    const powerUps         = [];
+    const POWERUP_RADIUS   = 14;
+    const POWERUP_SPEED    = 1.5;
+    const POWERUP_INTERVAL = 20000; // ms
+    const RAPID_DURATION   = 5000;  // ms
+    let lastPowerUpTime    = 0;
+
+    function spawnPowerUp() {
+      const now = Date.now();
+      if (now - lastPowerUpTime < POWERUP_INTERVAL) return;
+      lastPowerUpTime = now;
+      powerUps.push({
+        x: POWERUP_RADIUS + Math.random() * (canvas.width - POWERUP_RADIUS * 2),
+        y: -POWERUP_RADIUS
+      });
+    }
+
+    function updatePowerUps() {
+      for (const p of powerUps) p.y += POWERUP_SPEED;
+
+      // Check catch: player ship hitbox vs power-up circle
+      const sx = ship.x, sy = ship.y;
+      const sw = ship.width / 2, sh = ship.height / 2;
+
+      powerUps.splice(0, powerUps.length, ...powerUps.filter(p => {
+        // Simple AABB-circle test against ship bounding box
+        const caught =
+          p.x + POWERUP_RADIUS > sx - sw &&
+          p.x - POWERUP_RADIUS < sx + sw &&
+          p.y + POWERUP_RADIUS > sy - sh &&
+          p.y - POWERUP_RADIUS < sy + sh;
+
+        if (caught) {
+          rapidFireActive = true;
+          rapidFireEnd    = Date.now() + RAPID_DURATION;
+          return false; // remove power-up
+        }
+        return p.y - POWERUP_RADIUS < canvas.height; // remove if off screen
+      }));
+
+      // Expire rapid fire
+      if (rapidFireActive && Date.now() >= rapidFireEnd) {
+        rapidFireActive = false;
+      }
+    }
+
+    function drawPowerUps() {
+      for (const p of powerUps) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, POWERUP_RADIUS, 0, Math.PI * 2);
+        ctx.fillStyle   = '#00ff44';
+        ctx.shadowColor = '#00ff44';
+        ctx.shadowBlur  = 16;
+        ctx.fill();
+        // "R" label inside
+        ctx.shadowBlur  = 0;
+        ctx.fillStyle   = '#003300';
+        ctx.font        = 'bold 13px Arial';
+        ctx.textAlign   = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('R', p.x, p.y);
+        ctx.restore();
+      }
+    }
+
+    function drawRapidFireHUD() {
+      if (!rapidFireActive) return;
+      const remaining = Math.ceil((rapidFireEnd - Date.now()) / 1000);
+      ctx.save();
+      ctx.font        = 'bold 18px Arial';
+      ctx.fillStyle   = '#00ff44';
+      ctx.shadowColor = '#00ff44';
+      ctx.shadowBlur  = 8;
+      ctx.textAlign   = 'center';
+      ctx.fillText(`⚡ RAPID FIRE  ${remaining}s`, canvas.width / 2, 32);
+      ctx.restore();
+    }
+
+    function drawBonusLives() {
+      if (!showBonusLives) return;
+      const now = Date.now();
+      if (now > bonusLivesTimer) { showBonusLives = false; return; }
+
+      const alpha = Math.min(1, (bonusLivesTimer - now) / 600);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.textAlign   = 'center';
+
+      // Backdrop
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(canvas.width / 2 - 220, canvas.height / 2 - 55, 440, 100);
+
+      // Main text
+      ctx.font        = 'bold 40px Arial';
+      ctx.fillStyle   = '#00ff88';
+      ctx.shadowColor = '#00ff88';
+      ctx.shadowBlur  = 20;
+      ctx.fillText('🏆 NEW BEST SCORE!', canvas.width / 2, canvas.height / 2 - 10);
+
+      // Sub text
+      ctx.font        = 'bold 22px Arial';
+      ctx.fillStyle   = '#ffffff';
+      ctx.shadowColor = '#aaffcc';
+      ctx.shadowBlur  = 8;
+      ctx.fillText('+10 LIVES RESTORED', canvas.width / 2, canvas.height / 2 + 28);
+
+      ctx.restore();
+    }
+
+    // --- Lives & game state ---
+    let lives = 50;
+    let gameOver = false;
+
+    // --- Particles ---
+    const particles = [];
+    const PARTICLE_COLORS = ['#ff4400', '#ff6600', '#ff9900', '#ffcc00', '#ff2200'];
+
+    function spawnParticles(x, y) {
+      const count = 18;
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 / count) * i + (Math.random() - 0.5) * 0.4;
+        const speed = 1.5 + Math.random() * 3;
+        particles.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          radius: 2 + Math.random() * 2.5,
+          alpha: 1,
+          color: PARTICLE_COLORS[Math.floor(Math.random() * PARTICLE_COLORS.length)]
+        });
+      }
+    }
+
+    function updateParticles() {
+      for (const p of particles) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vx *= 0.95; // gentle friction
+        p.vy *= 0.95;
+        p.alpha -= 0.03;
+      }
+      particles.splice(0, particles.length, ...particles.filter(p => p.alpha > 0));
+    }
+
+    function drawParticles() {
+      for (const p of particles) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, p.alpha);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur = 6;
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // --- Enemies ---
+    const enemies = [];
+    const ENEMY_SIZE     = 50;
+    const BASE_ENEMY_SPEED    = 2;
+    const BASE_SPAWN_INTERVAL = 1000; // ms
+    let lastSpawnTime = 0;
+
+    // --- Boss ---
+    const BOSS_SIZE      = 70;
+    const BOSS_SPEED     = 1;
+    const BOSS_MAX_HP    = 5;
+    const BOSS_INTERVAL  = 30000; // 30 seconds
+    const BOSS_POINTS    = 30;
+    let boss            = null;
+    let lastBossTime    = 0;
+
+    function spawnBoss() {
+      const now = Date.now();
+      if (now - lastBossTime < BOSS_INTERVAL) return;
+      if (boss) return; // only one boss at a time
+      lastBossTime = now;
+      boss = {
+        x: Math.random() * (canvas.width - BOSS_SIZE),
+        y: -BOSS_SIZE,
+        size: BOSS_SIZE,
+        hp: BOSS_MAX_HP
+      };
+    }
+
+    function updateBoss() {
+      if (!boss) return;
+      boss.y += BOSS_SPEED;
+      if (boss.y >= canvas.height) {
+        // Boss reaching bottom costs a life
+        lives--;
+        if (lives <= 0) { lives = 0; if (score > lastScore) lastScore = score; gameOver = true; }
+        boss = null;
+      }
+    }
+
+    function drawBoss() {
+      if (!boss) return;
+      const b = boss;
+      ctx.save();
+
+      // Big bomb emoji
+      ctx.font = `${b.size}px serif`;
+      ctx.textAlign    = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('💣', b.x + b.size / 2, b.y + b.size / 2);
+
+      // Health bar background
+      const barW = b.size;
+      const barH = 7;
+      const barY = b.y - 14;
+      ctx.shadowBlur = 0;
+      ctx.fillStyle  = '#440044';
+      ctx.fillRect(b.x, barY, barW, barH);
+
+      // Health bar fill
+      ctx.fillStyle = '#cc00ff';
+      ctx.shadowColor = '#cc00ff';
+      ctx.shadowBlur  = 6;
+      ctx.fillRect(b.x, barY, barW * (b.hp / BOSS_MAX_HP), barH);
+
+      // "BOSS" label
+      ctx.shadowBlur   = 0;
+      ctx.font         = 'bold 13px Arial';
+      ctx.fillStyle    = '#ff88ff';
+      ctx.textAlign    = 'center';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText('BOSS', b.x + b.size / 2, b.y - 17);
+
+      ctx.restore();
+    }
+
+    function spawnEnemy() {
+      const now = Date.now();
+      if (now - lastSpawnTime < BASE_SPAWN_INTERVAL / level) return;
+      lastSpawnTime = now;
+
+      enemies.push({
+        x: Math.random() * (canvas.width - ENEMY_SIZE),
+        y: -ENEMY_SIZE, // start just above the canvas
+        size: ENEMY_SIZE
+      });
+    }
+
+    function updateEnemies() {
+      for (const e of enemies) e.y += BASE_ENEMY_SPEED + (level - 1) * 0.5;
+      // Enemies that reach the bottom cost a life
+      for (const e of enemies) {
+        if (e.y >= canvas.height) {
+          e.escaped = true;
+          lives--;
+          if (lives <= 0) {
+            lives = 0;
+            if (score > lastScore) lastScore = score;
+            gameOver = true;
+          }
+        }
+      }
+      // Remove enemies that have passed the bottom of the canvas
+      enemies.splice(0, enemies.length,
+        ...enemies.filter(e => !e.escaped)
+      );
+    }
+
+    function drawEnemies() {
+      for (const e of enemies) {
+        ctx.save();
+        ctx.font = `${e.size}px serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('💣', e.x + e.size / 2, e.y + e.size / 2);
+        ctx.restore();
+      }
+    }
+
+    // --- Collision detection (AABB) ---
+    function checkCollisions() {
+      const survivingBullets = [];
+
+      for (const b of bullets) {
+        // Bullet rect: x - width/2, y - height, width, height
+        const bx = b.x - b.width / 2;
+        const by = b.y - b.height;
+        const bw = b.width;
+        const bh = b.height;
+
+        let hit = false;
+        for (const e of enemies) {
+          if (
+            bx < e.x + e.size &&
+            bx + bw > e.x &&
+            by < e.y + e.size &&
+            by + bh > e.y
+          ) {
+            e.hit = true; // mark enemy for removal
+            spawnParticles(e.x + e.size / 2, e.y + e.size / 2);
+            playExplosionSound();
+            triggerShake(6, 8);
+            score += 10;
+            hit = true;
+            break;
+          }
+        }
+
+        if (!hit) survivingBullets.push(b);
+      }
+
+      // Replace bullets array with only surviving bullets
+      bullets.splice(0, bullets.length, ...survivingBullets);
+      // Remove hit enemies
+      enemies.splice(0, enemies.length, ...enemies.filter(e => !e.hit));
+
+      // --- Bullet vs Boss ---
+      if (boss) {
+        bullets.splice(0, bullets.length, ...bullets.filter(b => {
+          const bx = b.x - b.width / 2;
+          const by = b.y - b.height;
+          const hit =
+            bx < boss.x + boss.size &&
+            bx + b.width > boss.x &&
+            by < boss.y + boss.size &&
+            by + b.height > boss.y;
+          if (hit) {
+            boss.hp--;
+            spawnParticles(boss.x + boss.size / 2, boss.y + boss.size / 2);
+            playExplosionSound();
+            triggerShake(8, 10);
+            if (boss.hp <= 0) {
+              // Bigger explosion for boss death
+              spawnParticles(boss.x + boss.size / 2, boss.y + boss.size / 2);
+              spawnParticles(boss.x + boss.size / 4, boss.y + boss.size / 4);
+              spawnParticles(boss.x + (boss.size * 3) / 4, boss.y + (boss.size * 3) / 4);
+              score += BOSS_POINTS;
+              boss = null;
+            }
+          }
+          return !hit;
+        }));
+      }
+    }
+    function drawScore() {
+      ctx.save();
+      ctx.font        = 'bold 20px Arial';
+      ctx.fillStyle   = '#00ff66';
+      ctx.shadowColor = '#00ff66';
+      ctx.shadowBlur  = 6;
+      ctx.fillText('SCORE: ' + score, 16, 32);
+
+      // Last score — only show once a game has been played
+      if (lastScore > 0) {
+        ctx.font        = 'bold 16px Arial';
+        ctx.fillStyle   = '#00cc44';
+        ctx.shadowColor = '#00cc44';
+        ctx.shadowBlur  = 4;
+        ctx.fillText('BEST: ' + lastScore, 16, 56);
+      }
+      ctx.restore();
+    }
+
+    function drawLives() {
+      ctx.save();
+      ctx.font = 'bold 20px Arial';
+      ctx.fillStyle = '#00ff66';
+      ctx.shadowColor = '#00ff66';
+      ctx.shadowBlur = 6;
+      ctx.textAlign = 'right';
+      ctx.fillText('LIVES: ' + lives, canvas.width - 16, 32);
+      ctx.restore();
+    }
+
+    function drawGameOver() {
+      // Dim overlay
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // "GAME OVER" text
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 72px Arial';
+      ctx.fillStyle = '#ff6600';
+      ctx.shadowColor = '#ff4400';
+      ctx.shadowBlur = 24;
+      ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 40);
+
+      // Final score
+      ctx.font = 'bold 28px Arial';
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = '#ffffff';
+      ctx.shadowBlur = 8;
+      ctx.fillText('FINAL SCORE: ' + score, canvas.width / 2, canvas.height / 2 + 20);
+
+      // Restart prompt
+      ctx.font = '20px Arial';
+      ctx.fillStyle = '#aaaaaa';
+      ctx.shadowBlur = 0;
+      ctx.fillText('Press R to Restart', canvas.width / 2, canvas.height / 2 + 64);
+      ctx.restore();
+    }
+
+    function drawStars() {
+      // Scroll background downward for space-shooter feel
+      if (!gameOver) bgScrollY = (bgScrollY + 0.4) % canvas.height;
+
+      if (bgImg.complete && bgImg.naturalWidth > 0) {
+        // Draw two tiles seamlessly for infinite scroll
+        ctx.drawImage(bgImg, 0, bgScrollY,              canvas.width, canvas.height);
+        ctx.drawImage(bgImg, 0, bgScrollY - canvas.height, canvas.width, canvas.height);
+        // Dark overlay for readability
+        ctx.fillStyle = 'rgba(0, 0, 15, 0.35)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      } else {
+        // Fallback: animated deep-space gradient
+        const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        grad.addColorStop(0,   '#000015');
+        grad.addColorStop(0.4, '#0a003a');
+        grad.addColorStop(0.7, '#150025');
+        grad.addColorStop(1,   '#000010');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+
+      // Scrolling star particles on top
+      ctx.fillStyle = '#ffffff';
+      for (const s of stars) {
+        s.y = (s.y + 0.5) % canvas.height; // slow scroll downward
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawShip() {
+      const w = ship.width;
+      const h = ship.height;
+
+      // Helper to draw one ship at a given cx (center x)
+      function drawOneShip(cx) {
+        const x = cx - w / 2;
+        const y = ship.y - h / 2;
+        if (shipImg.complete && shipImg.naturalWidth > 0) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'multiply';
+          ctx.drawImage(shipImg, x, y, w, h);
+          ctx.restore();
+          ctx.save();
+          ctx.globalCompositeOperation = 'screen';
+          ctx.drawImage(shipImg, x, y, w, h);
+          ctx.restore();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(cx, y);
+          ctx.lineTo(x, y + h);
+          ctx.lineTo(x + w, y + h);
+          ctx.closePath();
+          ctx.fillStyle = '#00ffff';
+          ctx.fill();
+        }
+      }
+
+      drawOneShip(ship.x);
+
+      // Draw wingman ships when twin mode is active
+      if (twinShipsActive) {
+        const offset = w + 10;
+        drawOneShip(ship.x - offset); // left wingman
+        drawOneShip(ship.x + offset); // right wingman
+      }
+    }
+
+    // --- Restart ---
+    function resetGame() {
+      score          = 0;
+      lives          = 50;
+      level          = 1;
+      nextLevelScore = 100;
+      showLevelUp    = false;
+      lastRapidFireMilestone = 0;
+      twinShipsActive  = false;
+      lastTwinMilestone = 0;
+      lastScoreBonusGiven = false;
+      showBonusLives      = false;
+      gameOver = false;
+      ship.x = canvas.width / 2;
+      bullets.splice(0, bullets.length);
+      enemies.splice(0, enemies.length);
+      particles.splice(0, particles.length);
+      powerUps.splice(0, powerUps.length);
+      rapidFireActive = false;
+      boss = null;
+      lastShotTime    = 0;
+      lastSpawnTime   = 0;
+      lastBossTime    = 0;
+      lastPowerUpTime = 0;
+    }
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'r' || e.key === 'R') {
+        if (gameOver) resetGame();
+      }
+    });
+
+    // --- Update ---
+    function update() {
+      if (gameOver) return;
+
+      if (keys['ArrowLeft'])  ship.x -= ship.speed;
+      if (keys['ArrowRight']) ship.x += ship.speed;
+
+      // Clamp within canvas
+      const half = ship.width / 2;
+      if (ship.x - half < 0)            ship.x = half;
+      if (ship.x + half > canvas.width) ship.x = canvas.width - half;
+
+      // Shoot on spacebar
+      if (keys[' ']) shoot();
+
+      updateBullets();
+      spawnEnemy();
+      updateEnemies();
+      spawnBoss();
+      updateBoss();
+      checkCollisions();
+      updatePowerUps();
+      updateLevel();
+      updateScoreRewards();
+      updateParticles();
+    }
+
+    // --- Game loop ---
+    function gameLoop() {
+      update();
+      drawStars();
+      drawPowerUps();
+      drawEnemies();
+      drawBoss();
+      drawParticles();
+      drawBullets();
+      drawShip();
+      drawScore();
+      drawLives();
+      drawRapidFireHUD();
+      drawBonusLives();
+      drawLevel();
+      if (gameOver) drawGameOver();
+
+      requestAnimationFrame(gameLoop);
+    }
+
+    gameLoop();
+  </script>
+</body>
+</html>
